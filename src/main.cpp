@@ -36,6 +36,7 @@ Copyright © 2020 Dmytro Korniienko (kDn)
 */
 
 #include "main.h"
+#include <LittleFS.h>
 #include "filehelpers.hpp"
 #include "lamp.h"
 #include "interface.h"
@@ -44,21 +45,27 @@ Copyright © 2020 Dmytro Korniienko (kDn)
 #include "devices.h"
 #include "components.hpp"
 #include "log.h"
-
-#ifdef EMBUI_USE_MQTT
-#include "AsyncMqttClient/Callbacks.hpp"
-String ha_autodiscovery();
-#endif
-
-
-
+#include "mqtt_hass.hpp"
+#include "mqtt_sensors.hpp"
 
 // restores LED fb config from file
 void led_fb_setup();
 
-// MQTT callback
-void mqttOnMessageCallback(char* topic, char* payload, AsyncMqttClientMessageProperties properties, size_t len, size_t index, size_t total);
-
+// Reads /display.json before the display is started. DMA backends (FM6373
+// driver 7, DP3264S DMA drivers 8/9) need the LCD_CAM peripheral initialised
+// before the Wi-Fi/PHY stack.
+static bool display_needs_early_start() {
+    File f = LittleFS.open("/display.json", "r");
+    if (!f) return false;
+    JsonDocument doc;
+    DeserializationError err = deserializeJson(doc, f);
+    f.close();
+    if (err) return false;
+    const int drv = doc["hub75"]["driver"] | -1;
+    // All DMA backends need LCD_CAM initialised before the Wi-Fi/PHY stack.
+    // Driver 6 is the removed bit-bang ID; it is migrated to DMA at start.
+    return drv == 6 || drv == 7 || drv == 8 || drv == 9;
+}
 
 
 // Arduino setup
@@ -86,6 +93,13 @@ void setup() {
     //evt::debug();
 
     set_static_http_handlers();
+    // Mount FS early so the display config can be inspected. DMA backends start
+    // before Wi-Fi because LCD_CAM must be initialised before the Wi-Fi/PHY stack.
+    if (!LittleFS.begin(true))
+        LOGE(T_Main, println, "LittleFS mount failed - settings will not persist");
+    const bool early_display = display_needs_early_start();
+    if (early_display) display.start();
+
     //  *** EmbUI ***
     // Инициализируем EmbUI фреймворк - загружаем конфиг, запускаем WiFi и все зависимые от него службы
     embui.begin();
@@ -95,8 +109,8 @@ void setup() {
     // register EmbUI action callbacks
     embui_actions_register();
 
-    // Load display configuration from file and create a proper LED buffer
-    display.start();
+    if (!early_display) display.start();
+
     // Load tm1637 if enabled
     tm1637_setup();
     // Load button support if enabled
@@ -117,6 +131,9 @@ void setup() {
     zookeeper.start();
     zookeeper.setHandlers();
 
+    // Home Assistant MQTT discovery + state publishing
+    mqtt_hass_setup();
+
 
     // this does not work at all
     // https://forum.arduino.cc/t/locale-and-parsing-of-time/1216452
@@ -131,138 +148,8 @@ void setup() {
 
 void loop() {
     embui.handle(); // цикл, необходимый фреймворку
+    mqtt_hass_loop();
+    mqtt_sensors_loop();
     // do not have anything usefull there except mike and ftp
     vTaskDelay(1);
 }
-
-//------------------------------------------
-
-#ifdef EMBUI_USE_MQTT
-// реализация autodiscovery
-String ha_autodiscovery()
-{
-    LOG(println,"MQTT: Autodiscovery");
-    DynamicJsonDocument hass_discover(1024);
-
-    hass_discover["~"] = embui.mqttPrefix();     // embui.param(P_m_pref) + "/embui/")
-    hass_discover["name"] = embui.hostname();        // name
-    hass_discover["uniq_id"] = embui.macid();        // String(ESP.getChipId(), HEX); // unique_id
-
-    hass_discover["avty_t"] = "~pub/online";  // availability_topic
-    hass_discover["pl_avail"] = "1";          // payload_available
-    hass_discover["pl_not_avail"] = "0";      // payload_not_available
-
-    hass_discover["cmd_t"] = "~set/on";       // command_topic
-    hass_discover["stat_t"] = "~pub/on";      // state_topic
-    hass_discover["pl_on"] = "1";             // payload_on
-    hass_discover["pl_off"] = "0";            // payload_off
-
-    hass_discover["json_attr_t"] = "~pub/state"; // json_attributes_topic
-
-    hass_discover["rgb_cmd_t"] = "~set/rgb";        // rgb_command_topic
-    hass_discover["rgb_stat_t"] = "~pub/rgb";       // rgb_state_topic
-
-    hass_discover["bri_cmd_t"] = "~set/g_bright";     // brightness_command_topic
-    hass_discover["bri_stat_t"] = "~pub/dynCtrl0";    // brightness_state_topic
-    hass_discover["bri_scl"] = 255;
-
-    JsonArray data = hass_discover.createNestedArray("effect_list");
-    data.add(TCONST_Normal);
-    data.add(TCONST_Alarm);
-    data.add(K_demo);
-    data.add(TCONST_RGB);
-    data.add(TCONST_White);
-    data.add(TCONST_Other);
-
-    //---------------------
-
-    hass_discover["fx_cmd_t"] = "~set/mode";                                 // effect_command_topic
-    hass_discover["fx_stat_t"] = "~pub/state";                               // effect_state_topic
-    hass_discover["fx_tpl"] = "{{ value_json.Mode }}";                       // effect_template
-
-    hass_discover["clr_temp_cmd_t"] = "~set/speed";     // speed as color temperature
-    hass_discover["clr_temp_stat_t"] = "~pub/speed";    // speed as color temperature
-    hass_discover["min_mireds"] = 1;
-    hass_discover["max_mireds"] = 255;
-
-    hass_discover["whit_val_cmd_t"] = "~set/scale";     // scale as white level (Яркость белого)
-    hass_discover["whit_val_stat_t"] = "~pub/scale";    // scale as white level
-    hass_discover["whit_val_scl"] = 255;
-
-    // hass_discover["xy_cmd_t"] = "~set/speed";     // scale as white level (Яркость белого)
-    // hass_discover["xy_stat_t"] = "~pub/speed";    // scale as white level
-    //hass_discover["whit_val_scl"] = 255; // 'xy_val_tpl':          'xy_value_template',
-
-    String hass_discover_str;
-    serializeJson(hass_discover, hass_discover_str);
-    hass_discover.clear();
-
-    embui.mqttClient->publish((String("homeassistant/light/") + embui.hostname() + "/config").c_str(), 0, 1, hass_discover_str.c_str());
-    return hass_discover_str;
-}
-
-
- // функция вызывается, когда приходят данные MQTT
-void mqttOnMessageCallback(char* topic, char* payload, AsyncMqttClientMessageProperties properties, size_t len, size_t index, size_t total){
-  LOG(printf_P, PSTR("MQTT Message: [%s - %s]\n"), topic, payload);
-    // todo: rewrite it with string_view
-/*
-  if(topic.startsWith(TCONST_embui_get_)){
-    String sendtopic=topic;
-    sendtopic.replace(TCONST_embui_get_, "");
-    if(sendtopic==TCONST_eff_config){
-        sendtopic=String(TCONST_embui_pub_)+sendtopic;
-        String effcfg;
-        if (fshlpr::getfseffconfig(myLamp.effects.getCurrent(), effcfg))
-            embui.publish(sendtopic, effcfg, true); // отправляем обратно в MQTT в топик embui/pub/
-    } else if(sendtopic==TCONST_state){
-        sendData();
-    }
-  }
-*/
-}
-
-// Periodic MQTT publishing
-void sendData(){
-    // Здесь отсылаем текущий статус лампы и признак, что она живая (keepalive)
-    DynamicJsonDocument obj(512);
-    //JsonObject obj = doc.to<JsonObject>();
-    switch (myLamp.getMode())
-    {
-        case LAMPMODE::MODE_NORMAL :
-            obj[TCONST_Mode] = TCONST_Normal;
-            break;
-        case LAMPMODE::MODE_ALARMCLOCK :
-            obj[TCONST_Mode] = TCONST_Alarm;
-            break;
-        case LAMPMODE::MODE_DEMO :
-            obj[TCONST_Mode] = K_demo;
-            break;
-        case LAMPMODE::MODE_RGBLAMP :
-            obj[TCONST_Mode] = TCONST_RGB;
-            break;
-        //case LAMPMODE::MODE_WHITELAMP :
-        //    obj[TCONST_Mode] = TCONST_White;
-        //    break;
-        default:
-            obj[TCONST_Mode] = TCONST_Other;
-            break;
-    }
-    //obj[TCONST_Time] = TimeProcessor::getInstance().getFormattedShortTime();
-    //obj[TCONST_Memory] = myLamp.getLampState().freeHeap;
-    //obj[TCONST_Uptime] = String(embui.getUptime());
-    obj[TCONST_RSSI] = String(myLamp.getLampState().rssi);
-    obj[TCONST_Ip] = WiFi.localIP().toString();
-    obj[TCONST_Mac] = WiFi.macAddress();
-    obj[TCONST_Host] = String("http://")+embui.hostname();
-    //obj[TCONST_Version] = embui.getEmbUIver();
-    obj[P_MQTTTopic] = embui.mqttPrefix();     // embui.param(P_m_pref) + "/embui/")
-    //String sendtopic=TCONST_embui_pub_;
-    //sendtopic+=TCONST_state;
-    String out;
-    serializeJson(obj, out);
-    //LOG(println, "send MQTT Data :");
-    //LOG(println, out);
-    embui.publish(TCONST_state, out.c_str(), true); // отправляем обратно в MQTT в топик embui/pub/
-}
-#endif
