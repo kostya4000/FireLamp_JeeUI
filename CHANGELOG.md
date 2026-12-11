@@ -1,5 +1,24 @@
 # Change Log
 
+## 4.2.7
+ - fix DP3264S: start the display after Wi-Fi again, as in 4.2.5; starting the
+   bit-bang DP3264S driver before the Wi-Fi/PHY stack caused the left half of
+   the panel to jump
+ - early display start is now conditional: only FM6373 (driver 7) starts before
+   Wi-Fi, because LCD_CAM must be initialised before the Wi-Fi/PHY stack
+
+## 4.2.6
+ - FM6373 128x64 (1/64 scan, TC7559KB) driver 7: LCD_CAM + GDMA backend, ~104 Hz
+ - row engine rebuilt on GDMA `on_trans_eof` (one event per row) with a legacy
+   `out_done` fallback; first two rows are preloaded before DMA start
+ - snapshot of the canvas is swapped only at the frame boundary (atomic, no tearing)
+ - 8x8 Bayer temporal dithering (64 phases) on the binary FM6373 panel
+ - vertical alignment: `sy = (y + 63) & 63` (1 px up)
+ - bus clock reduced to 4 MHz (3.3V -> 5V signal integrity); two RGB lanes
+   carry adjacent rows y and y+1; GDMA ``eof_till_data_popped`` enabled
+ - display starts before Wi-Fi (LCD_CAM must be initialised first)
+ - 16 MB build: cover/OTA + microphone equalizer; 4 MB build: base feature set
+
 ## 4.2.0
  - revised workflows, added self-hosted runner for release builds
  - fix: button events edit was always saving first entry in a list (#199)
