@@ -145,7 +145,11 @@ static constexpr const char* T_set_modpreset_ = "set_modpreset_";   // prefix fo
 
 // Module labels
 static constexpr const char* T_alrmclock = "alrmclock";             // LABEL Alarm Clock / Cockoo
-static constexpr const char* T_clock = "clock";                     // LABEL Clock module
+static constexpr const char* T_clock = "clock";
+static constexpr const char* T_tetrisclock = "tetrisclock"; // LABEL Tetris clock module
+static constexpr const char* T_mqttsensors = "mqttsensors"; // LABEL MQTT sensors overlay
+static constexpr const char* T_nowplaying = "nowplaying";   // LABEL Now Playing (HA media_player) overlay
+static constexpr const char* T_equalizer = "equalizer";     // LABEL I2S microphone equalizer overlay
 static constexpr const char* T_narodmon = "narodmon";               // NarodMon source
 static constexpr const char* T_omnicron = "omnicron";               // CronoS scheduler
 static constexpr const char* T_sensors = "sensors";                 // LABEL Sensor's manager module
@@ -229,6 +233,7 @@ static constexpr const char* T_Active = "Active";
 static constexpr const char* T_active = "active";
 static constexpr const char* T_arg = "arg";
 static constexpr const char* T_datefmt = "datefmt";
+static constexpr const char* T_monfmt  = "monfmt";   // 1=полный месяц, 0=сокращённый
 static constexpr const char* T_cfg = "cfg";
 static constexpr const char* T_clicks = "clicks";
 static constexpr const char* T_cmd = "cmd";
