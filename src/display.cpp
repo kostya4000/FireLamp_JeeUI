@@ -95,7 +95,7 @@ void hub75_read_pins(const JsonDocument &doc, Hub75Pins &p) {
     p.clk = hub75_pin(h[T_CLK], p.clk);
     p.oe  = hub75_pin(h[T_OE],  p.oe);
     p.lat = hub75_pin(h[T_LAT], p.lat);
-    p.fmclk = (uint32_t)(h[T_fmclk] | 5000) * 1000;
+    p.fmclk = (uint32_t)(h[T_fmclk] | 3200) * 1000;
     if (p.fmclk < 500000)  p.fmclk = 500000;
     if (p.fmclk > 8000000) p.fmclk = 8000000;
     p.fmgain = (uint8_t)(h[T_fmgain] | 255);
@@ -132,9 +132,9 @@ bool LEDDisplay::start(){
 #endif
 
     JsonDocument doc;
-    // Without a config there is no engine type to start. Keep the upstream
-    // behaviour; DP3264S must be selected explicitly in display.json.
-    if (embuifs::deserializeFile(doc, TCONST_fcfg_display)) return false;
+    // если конфиг отсутствует — запускаем нашу панель DP3264S 128x64 на DMA
+    if (embuifs::deserializeFile(doc, TCONST_fcfg_display))
+        return _start_dp3264s_dma(Hub75Pins{});
 
     // Явный dtype имеет приоритет: после переключения типа дисплея в конфиге
     // могут оставаться оба объекта (hub75 и ws2812).
